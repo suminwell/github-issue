@@ -92,11 +92,58 @@ test("only a new version reopens a closed issue", async () => {
   assert.equal(issue.state, "closed");
 });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const issuesOf = (type) => dev.github.issues.filter((i) => i.title.startsWith(`[${type}]`));
+
 test("a GitHub outage is reported and the retry creates the issue", async () => {
   dev.github.failNext = 1;
-  const other = { type: "anr", stack: ["at x.Y.z(Y.java:1)"] };
+  const other = { type: "outage", report_id: "outage-0001" };
   assert.equal((await report(other)).status, 502);
+  await sleep(1100);
   assert.equal((await report(other)).status, 201);
+  assert.equal(issuesOf("outage").length, 1);
+});
+
+test("GitHub created the issue but its answer was lost: the retry finds it", async () => {
+  dev.github.loseNext = 1;
+  const other = { type: "lost", report_id: "lost-000001" };
+  assert.equal((await report(other)).status, 502);
+  // Too early to know: the phone is told to keep the report, not that it was handled.
+  const early = await report(other);
+  assert.ok(early.status === 503 && early.headers.get("retry-after"));
+  await sleep(1100);
+  assert.equal((await report(other)).status, 200);
+  assert.equal(issuesOf("lost").length, 1);
+  assert.match(issuesOf("lost")[0].body, /次数：\*\*1\*\*/);
+});
+
+test("the same report sent many times is handled once", async () => {
+  const same = { type: "resent", report_id: "resent-0001" };
+  const first = await Promise.all(Array.from({ length: 6 }, () => report(same)));
+  assert.equal(first.filter((r) => r.status === 201).length, 1);
+  assert.ok(first.every((r) => r.ok));
+  for (let i = 0; i < 4; i++) assert.equal((await (await report(same)).json()).status, "duplicate");
+  // The next real report is number 2, so none of the repeats were counted.
+  await report({ type: "resent", report_id: "resent-0002" });
+  assert.equal(issuesOf("resent").length, 1);
+  assert.match(issuesOf("resent")[0].body, /次数：\*\*2\*\*/);
+});
+
+test("reports merged while offline are counted together", async () => {
+  await report({ type: "resent", report_id: "resent-0003", count: 40 });
+  assert.match(issuesOf("resent")[0].body, /次数：\*\*42\*\*/);
+});
+
+test("two users reporting the same bug share one issue", async () => {
+  dev.github.user = "mate";
+  const mine = [cookie, endpoint];
+  try {
+    cookie = await signIn();
+    endpoint = await readEndpoint();
+    assert.notEqual(endpoint, mine[1], "another user, another endpoint");
+    assert.equal((await report({ type: "resent", report_id: "resent-0004" })).status, 200);
+  } finally { [cookie, endpoint] = mine; dev.github.user = "dev"; }
+  assert.equal(issuesOf("resent").length, 1);
 });
 
 test("the repo parameter decides where the issue goes", async () => {

@@ -18,7 +18,7 @@ export async function startDev({ port = 8787, githubPort = 8788, quiet = false, 
   fs.writeFileSync(envFile, Object.entries({
     GITHUB_API_URL: base, GITHUB_WEB_URL: base, GH_APP_ID: "1", GH_APP_SLUG: "dev-app", GH_CLIENT_ID: "client", GH_CLIENT_SECRET: "secret",
     GH_APP_PRIVATE_KEY: privateKey.export({ type: keyType, format: "pem" }).trim().replaceAll("\n", "\\n"),
-    SESSION_SECRET: crypto.randomBytes(32).toString("hex"), ALLOWED_LOGINS: allowed,
+    SESSION_SECRET: crypto.randomBytes(32).toString("hex"), ALLOWED_LOGINS: allowed, CLAIM_TIMEOUT_MS: "1000",
   }).map(([k, v]) => `${k}="${v}"`).join("\n"), { mode: 0o600 });
   const env = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
   const common = ["--persist-to", path.join(dir, "state")];

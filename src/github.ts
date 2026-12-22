@@ -96,6 +96,9 @@ export function issues(env: Env, installationId: number, repo: string) {
   };
   return {
     create: (input: IssueInput) => call<Issue>("POST", "", input),
+    // Newest first, touched since the given time.
+    recent: (since: number, page: number) =>
+      call<Issue[]>("GET", `?state=all&sort=created&direction=desc&per_page=100&page=${page}&since=${new Date(since).toISOString()}`),
     get: (n: number) => call<Issue>("GET", `/${n}`),
     update: (n: number, input: IssueInput) => call<Issue>("PATCH", `/${n}`, input),
   };

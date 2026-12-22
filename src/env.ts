@@ -9,6 +9,7 @@ export interface Env {
   GH_CLIENT_SECRET: string;
   GH_APP_PRIVATE_KEY: string;
   SESSION_SECRET: string;
+  CLAIM_TIMEOUT_MS?: string; // shortened by tests
   ALLOWED_LOGINS?: string; // empty: everyone
 }
 

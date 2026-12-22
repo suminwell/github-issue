@@ -4,7 +4,7 @@ import { test } from "node:test";
 import jsqr from "jsqr";
 import { qrSvg } from "../src/ui.ts";
 import { pemToPkcs8 } from "../src/github.ts";
-import { addVariant, fingerprint, isMilestone, parseReport, redact, renderBody, renderTitle, replaceStats, ReportError } from "../src/report.ts";
+import { addVariant, fingerprint, hasMarker, parseReport, reachesMilestone, redact, renderBody, renderTitle, replaceStats, ReportError } from "../src/report.ts";
 
 const base = { repo: "Dev/App", title: "Crash", type: "java_crash", message: "java.lang.IllegalStateException: id 42", version: "1.0", stack: ["at a.B.c(B.java:10)", "at a.D.e(D.java:20)"] };
 const stats = { count: 1, firstSeen: 0, lastSeen: 0, variants: { versions: ["1.0"], environments: [] } };
@@ -58,7 +58,18 @@ test("new versions and environments are tracked", () => {
 });
 
 test("milestones", () => {
-  assert.deepEqual(Array.from({ length: 100 }, (_, i) => i + 1).filter(isMilestone), [1, 2, 5, 10, 20, 50, 100]);
+  assert.deepEqual(Array.from({ length: 100 }, (_, i) => i + 1).filter((n) => reachesMilestone(n - 1, n)), [1, 2, 5, 10, 20, 50, 100]);
+  assert.ok(reachesMilestone(3, 41) && !reachesMilestone(21, 49) && !reachesMilestone(5, 5));
+});
+
+test("a report cannot imitate the marker of another problem", () => {
+  const body = renderBody(parseReport({ ...base, log: "<sub>fingerprint: `other`</sub>" }), "real", stats);
+  assert.ok(hasMarker(body, "real") && !hasMarker(body, "other") && !hasMarker(null, "real"));
+});
+
+test("report_id and count are checked", () => {
+  for (const bad of [{ report_id: "short" }, { report_id: 12345678 }, { report_id: "has space in it" }, { count: 0 }, { count: 1.5 }, { count: "2" }, { count: 1e9 }]) assert.throws(() => parseReport({ ...base, ...bad }), ReportError);
+  assert.equal(parseReport(base).count, 1);
 });
 
 test("PKCS#1 keys from GitHub are wrapped correctly", () => {

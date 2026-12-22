@@ -3,9 +3,10 @@ import http from "node:http";
 import crypto from "node:crypto";
 
 export function startMockGitHub({ port, login = "dev", publicKey }) {
-  const state = { repos: { "dev/app": [], "dev/site": [], "dev/readonly": [], "other/app": [] }, get issues() { return this.repos["dev/app"]; }, installed: false, redirectUri: null, failNext: 0, creates: 0, updates: 0, badTokenRequests: 0 };
+  const state = { repos: { "dev/app": [], "dev/site": [], "dev/readonly": [], "other/app": [] }, get issues() { return this.repos["dev/app"]; }, installed: false, redirectUri: null, failNext: 0, loseNext: 0, user: login, creates: 0, updates: 0, badTokenRequests: 0 };
   // The app is installed on all of these, but "dev" can only write to two of them.
   const permissions = { "dev/app": "admin", "dev/site": "write", "dev/readonly": "read" };
+  const userIds = { dev: 1, mate: 2 };
   const installations = { dev: 7, other: 8 }; // one per account, as on GitHub
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
@@ -33,7 +34,7 @@ export function startMockGitHub({ port, login = "dev", publicKey }) {
     if (route === "POST /login/oauth/access_token") return send(200, body.code === "code" ? { access_token: "user-token", expires_in: 28800 } : { error: "bad_verification_code" });
     if (url.pathname.startsWith("/user")) {
       if (token !== "user-token") return send(401, { message: "Bad credentials" });
-      if (url.pathname === "/user") return send(200, { id: 1, login });
+      if (url.pathname === "/user") return send(200, { id: userIds[state.user], login: state.user });
       if (url.pathname === "/user/installations") return send(200, { total_count: state.installed ? 1 : 0 });
     }
     const appToken = () => {
@@ -49,7 +50,7 @@ export function startMockGitHub({ port, login = "dev", publicKey }) {
     }
     if (lookup) {
       if (token !== `installation-token:${lookup[1]}`) return send(401, { message: "Bad credentials" });
-      return send(200, { permission: permissions[lookup[1]] ?? "none", user: { id: 1, login: lookup[3] } });
+      return send(200, { permission: permissions[lookup[1]] ?? "none", user: { id: userIds[lookup[3]], login: lookup[3] } });
     }
     const mint = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
     if (mint) {
@@ -66,9 +67,15 @@ export function startMockGitHub({ port, login = "dev", publicKey }) {
       if (!m[2] && req.method === "POST") {
         await new Promise((r) => setTimeout(r, 150)); // widen the race window
         state.creates++;
-        const issue = { number: issues.length + 1, state: "open", state_reason: null, title: body.title, body: body.body, labels: body.labels.map((name) => ({ name })) };
+        const issue = { number: issues.length + 1, state: "open", state_reason: null, title: body.title, body: body.body, labels: body.labels.map((name) => ({ name })), updated_at: new Date().toISOString() };
         issues.push(issue);
+        // The issue exists, but the answer is lost on the way.
+        if (state.loseNext > 0) { state.loseNext--; return res.destroy(); }
         return send(201, issue);
+      }
+      if (!m[2]) {
+        const page = Number(url.searchParams.get("page"));
+        return send(200, issues.filter((i) => i.updated_at >= url.searchParams.get("since")).reverse().slice((page - 1) * 100, page * 100));
       }
       const issue = issues[Number(m[2]) - 1];
       if (!issue) return send(404, { message: "Not Found" });
