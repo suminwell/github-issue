@@ -1,0 +1,57 @@
+// Runs the Worker against the mock GitHub: no accounts, no real issues.
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { startMockGitHub } from "./mock-github.mjs";
+
+const wrangler = path.join(import.meta.dirname, "../node_modules/wrangler/bin/wrangler.js");
+const root = path.join(import.meta.dirname, "..");
+
+export async function startDev({ port = 8787, githubPort = 8788, quiet = false, allowed = "dev", keyType = "pkcs1" } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "github-issue-"));
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const github = await startMockGitHub({ port: githubPort, publicKey });
+  const base = `http://127.0.0.1:${githubPort}`;
+  const envFile = path.join(dir, "env");
+  fs.writeFileSync(envFile, Object.entries({
+    GITHUB_API_URL: base, GITHUB_WEB_URL: base, GH_APP_ID: "1", GH_APP_SLUG: "dev-app", GH_CLIENT_ID: "client", GH_CLIENT_SECRET: "secret",
+    GH_APP_PRIVATE_KEY: privateKey.export({ type: keyType, format: "pem" }).trim().replaceAll("\n", "\\n"),
+    SESSION_SECRET: crypto.randomBytes(32).toString("hex"), ALLOWED_LOGINS: allowed,
+  }).map(([k, v]) => `${k}="${v}"`).join("\n"), { mode: 0o600 });
+  const env = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" };
+  const common = ["--persist-to", path.join(dir, "state")];
+  const migrated = spawnSync(process.execPath, [wrangler, "d1", "migrations", "apply", "DB", "--local", ...common], { cwd: root, env, encoding: "utf8" });
+  if (migrated.status !== 0) throw new Error(migrated.stdout + migrated.stderr);
+  let output = "";
+  const worker = spawn(process.execPath, [wrangler, "dev", "--ip", "127.0.0.1", "--port", String(port), "--env-file", envFile, ...common], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+  for (const s of [worker.stdout, worker.stderr]) s.on("data", (d) => { output += d; if (!quiet) process.stdout.write(d); });
+  const close = async () => {
+    github.close();
+    if (worker.exitCode === null) { const gone = new Promise((r) => worker.once("exit", r)); worker.kill("SIGTERM"); await gone; }
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  const origin = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 120; i++) {
+    if (worker.exitCode !== null) break;
+    if (await fetch(`${origin}/healthz`).then((r) => r.ok, () => false)) return { origin, github: github.state, close, output: () => output };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  await close();
+  throw new Error(`wrangler dev did not start\n${output}`);
+}
+
+// Follows the sign-in redirects like a browser and returns the callback response.
+export async function login(origin) {
+  const start = await fetch(`${origin}/login`, { redirect: "manual" });
+  const state = start.headers.getSetCookie()[0].split(";")[0];
+  const authorize = await fetch(start.headers.get("location"), { redirect: "manual" });
+  return fetch(authorize.headers.get("location"), { redirect: "manual", headers: { cookie: state } });
+}
+
+if (process.argv[1] === import.meta.filename) {
+  const dev = await startDev();
+  console.log(`\nOpen ${dev.origin} and sign in (mock GitHub, nothing leaves this machine).`);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => dev.close().then(() => process.exit(0)));
+}

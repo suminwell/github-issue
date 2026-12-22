@@ -1,0 +1,11 @@
+# Copy to .dev.vars for `npm run dev`. Never commit the copy.
+GH_APP_ID=
+GH_APP_SLUG=
+GH_CLIENT_ID=
+GH_CLIENT_SECRET=
+# Full PEM on one line, newlines written as \n
+GH_APP_PRIVATE_KEY=
+# openssl rand -hex 32
+SESSION_SECRET=
+# GitHub logins allowed to sign in, comma separated. Empty means nobody.
+ALLOWED_LOGINS=

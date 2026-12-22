@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "github-issue",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    // The deploy workflow finds or creates this database and fills in the real id.
+    { "binding": "DB", "database_name": "github-issue", "database_id": "local", "migrations_dir": "migrations" }
+  ],
+  "ratelimits": [
+    // Per project + client IP.
+    { "name": "REPORT_LIMIT", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }
+  ],
+  // Secrets (GH_APP_ID, GH_APP_PRIVATE_KEY, ...) are listed in .dev.vars.example.
+  "vars": { "GITHUB_API_URL": "https://api.github.com", "GITHUB_WEB_URL": "https://github.com" }
+}
