@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
+import jsqr from "jsqr";
+import { qrSvg } from "../src/ui.ts";
 import { pemToPkcs8 } from "../src/github.ts";
 import { addVariant, fingerprint, isMilestone, parseReport, redact, renderBody, renderTitle, replaceStats, ReportError } from "../src/report.ts";
 
-const base = { title: "Crash", type: "java_crash", message: "java.lang.IllegalStateException: id 42", version: "1.0", stack: ["at a.B.c(B.java:10)", "at a.D.e(D.java:20)"] };
+const base = { repo: "Dev/App", title: "Crash", type: "java_crash", message: "java.lang.IllegalStateException: id 42", version: "1.0", stack: ["at a.B.c(B.java:10)", "at a.D.e(D.java:20)"] };
 const stats = { count: 1, firstSeen: 0, lastSeen: 0, variants: { versions: ["1.0"], environments: [] } };
 
 test("required fields and types are checked", () => {
-  for (const key of ["title", "type", "message", "version"]) assert.throws(() => parseReport({ ...base, [key]: undefined }), ReportError);
-  for (const bad of [null, [], "x", { ...base, title: 3 }, { ...base, stack: [1] }, { ...base, environment: [] }]) assert.throws(() => parseReport(bad), ReportError);
+  for (const key of ["repo", "title", "type", "message", "version"]) assert.throws(() => parseReport({ ...base, [key]: undefined }), ReportError);
+  for (const bad of [null, [], "x", { ...base, title: 3 }, { ...base, labels: "x" }, ...["app", "a/b/c", "a/..", "../x", "a/b?x", "-a/b"].map((repo) => ({ ...base, repo })), { ...base, stack: [1] }, { ...base, environment: [] }]) assert.throws(() => parseReport(bad), ReportError);
 });
 
 test("secrets and personal data are redacted", () => {
@@ -35,8 +37,8 @@ test("report content cannot break out of its block or ping people", () => {
   const r = parseReport({ ...base, title: "hi @someone", message: "x\n```\n# injected @team\n````\n" });
   const body = renderBody(r, "fp", stats);
   assert.ok(body.includes("`````text\n"));
-  assert.ok(!renderTitle("{title}", r).includes("@someone"));
-  assert.equal(renderTitle("[{type}] {title}", parseReport(base)), "[java_crash] Crash");
+  assert.ok(!renderTitle(r).includes("@someone"));
+  assert.equal(renderTitle(parseReport(base)), "[java_crash] Crash");
 });
 
 test("statistics are replaced and the rest of the issue is kept", () => {
@@ -67,4 +69,18 @@ test("PKCS#1 keys from GitHub are wrapped correctly", () => {
     assert.deepEqual(Buffer.from(pemToPkcs8(pem)), expected);
     assert.deepEqual(Buffer.from(pemToPkcs8(pem.replaceAll("\n", "\\n"))), expected);
   }
+});
+
+test("the QR code decodes to the link", () => {
+  const link = "https://github-issue.example.workers.dev/s/0123456789abcdef0123456789abcdef";
+  const svg = qrSvg(link);
+  const size = Number(svg.match(/viewBox="-2 -2 (\d+)/)![1]) + 4, scale = 4, width = size * scale;
+  const pixels = new Uint8ClampedArray(width * width * 4).fill(255);
+  for (const [, x, y] of svg.matchAll(/M(\d+) (\d+)h1/g))
+    for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) {
+      const at = (((Number(y) + 4) * scale + dy) * width + (Number(x) + 4) * scale + dx) * 4;
+      pixels.fill(0, at, at + 3);
+    }
+  const decode = ((jsqr as unknown as { default?: typeof jsqr }).default ?? jsqr) as unknown as (d: Uint8ClampedArray, w: number, h: number) => { data: string } | null;
+  assert.equal(decode(pixels, width, width)?.data, link);
 });

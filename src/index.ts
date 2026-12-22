@@ -1,14 +1,14 @@
-import { missingConfig, type Env, type Project } from "./env.ts";
-import { exchangeCode, getUser, GitHubError, listRepos } from "./github.ts";
+import { missingConfig, type Env, type User } from "./env.ts";
+import { exchangeCode, getUser, hasInstallation } from "./github.ts";
 import { handleReport, preflight, submit } from "./ingest.ts";
-import { getCookie, isAllowed, open, seal, setCookie, type Session } from "./session.ts";
-import { homePage, loginPage, message, projectPage, setupPage, type GroupRow } from "./ui.ts";
+import { parseReport, ReportError } from "./report.ts";
+import { getCookie, hashId, isAllowed, randomId, seal, setCookie, unseal } from "./session.ts";
+import { confirmPage, homePage, message, scanPage, setupPage, type GroupRow } from "./ui.ts";
 
 const SESSION = "gi_session";
-const STATE = "gi_state";
-
-const randomId = (bytes: number) =>
-  [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const BROWSER = "gi_browser";
+const SCAN_SECONDS = 600;
+const SESSION_SECONDS = 30 * 86_400;
 
 function redirect(location: string, cookies: string[] = []): Response {
   const headers = new Headers({ location, "cache-control": "no-store" });
@@ -39,112 +39,107 @@ export default {
 
 async function site(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname;
-  if (req.method === "GET" && path === "/login") {
-    const state = randomId(16);
-    const query = new URLSearchParams({ client_id: env.GH_CLIENT_ID, redirect_uri: `${url.origin}/callback`, state });
-    return redirect(`${env.GITHUB_WEB_URL}/login/oauth/authorize?${query}`, [setCookie(req, STATE, state, 600)]);
+  const scan = path.match(/^\/s\/([a-f0-9]{32})(\/go)?$/);
+  if (req.method === "GET" && scan) {
+    if (!scan[2]) return confirmPage(scan[1]!, matchNumber(scan[1]!));
+    const query = new URLSearchParams({ client_id: env.GH_CLIENT_ID, redirect_uri: `${url.origin}/callback`, state: await seal(env, "state", scan[1]!, SCAN_SECONDS) });
+    return redirect(`${env.GITHUB_WEB_URL}/login/oauth/authorize?${query}`);
   }
   if (req.method === "GET" && path === "/callback") return callback(req, env, url);
 
-  // Cookies are SameSite=Lax; this also stops forged posts from sibling subdomains.
   if (req.method === "POST" && req.headers.get("origin") !== url.origin) return message("请求被拒绝", "请求来源不正确。", 403);
+  if (req.method === "POST" && path === "/poll") {
+    const cookies = await pickUpLogin(req, env);
+    const headers = new Headers({ "cache-control": "no-store" });
+    for (const c of cookies ?? []) headers.append("set-cookie", c);
+    return Response.json({ ok: cookies !== null }, { headers });
+  }
   if (req.method === "POST" && path === "/logout") return redirect("/", [setCookie(req, SESSION, "", 0)]);
 
-  const session = await open(env, getCookie(req, SESSION));
-  if (!session) return req.method === "GET" && path === "/" ? loginPage() : redirect("/");
-  if (path === "/" && req.method === "GET") return home(req, env, session);
-  if (path === "/projects" && req.method === "POST") return createProject(req, env, session);
+  const uid = await unseal<number>(env, "session", getCookie(req, SESSION));
+  const user = uid === null ? null : await env.DB.prepare("SELECT id, login, public_key FROM users WHERE id = ?").bind(uid).first<User>();
+  if (!user || !isAllowed(env, user.login)) {
+    if (req.method !== "GET" || path !== "/") return redirect("/");
+    // Authorized in this same browser: no scan needed.
+    const cookies = await pickUpLogin(req, env);
+    return cookies ? redirect("/", cookies) : startScan(req, url);
+  }
+  if (path === "/" && req.method === "GET") return home(env, user, url);
+  if (path === "/test" && req.method === "POST") return sendTest(req, env, user, url);
+  if (path === "/rotate" && req.method === "POST") {
+    await env.DB.prepare("UPDATE users SET public_key = ? WHERE id = ?").bind(newKey(), user.id).run();
+    return redirect("/?notice=rotated");
+  }
+  return message("没有找到", "页面不存在。", 404, user.login);
+}
 
-  const match = path.match(/^\/projects\/([a-f0-9]{16})(?:\/(test|rotate|delete))?$/);
-  const project = match && (await env.DB.prepare("SELECT * FROM projects WHERE id = ? AND owner_id = ?").bind(match[1], session.uid).first<Project>());
-  if (!project) return message("没有找到", "页面或项目不存在。", 404, session.login);
-  const action = match![2];
-  if (req.method === "GET" && !action) return showProject(env, session, project, url);
-  if (req.method !== "POST") return message("没有找到", "页面不存在。", 404, session.login);
-  return changeProject(req, env, session, project, url, action);
+const newKey = () => `u_${randomId(16)}`;
+// Shown on both screens, so people notice a QR code that is not from their own computer.
+const matchNumber = (id: string) => (parseInt(id.slice(0, 8), 16) % 90) + 10;
+
+async function startScan(req: Request, url: URL): Promise<Response> {
+  // Only this browser knows the secret; the QR code carries its hash.
+  const secret = randomId(24);
+  const id = await hashId(secret);
+  return scanPage(`${url.origin}/s/${id}`, matchNumber(id), SCAN_SECONDS, setCookie(req, BROWSER, secret, SCAN_SECONDS));
+}
+
+async function pickUpLogin(req: Request, env: Env): Promise<string[] | null> {
+  const secret = getCookie(req, BROWSER);
+  if (!secret) return null;
+  const row = await env.DB.prepare("DELETE FROM logins WHERE id = ? AND expires_at > ? RETURNING user_id").bind(await hashId(secret), Date.now()).first<{ user_id: number }>();
+  return row && [setCookie(req, SESSION, await seal(env, "session", row.user_id, SESSION_SECONDS), SESSION_SECONDS), setCookie(req, BROWSER, "", 0)];
 }
 
 async function callback(req: Request, env: Env, url: URL): Promise<Response> {
+  const state = url.searchParams.get("state");
+  const id = await unseal<string>(env, "state", state);
   const code = url.searchParams.get("code");
-  const state = getCookie(req, STATE);
-  if (!code || !state || state !== url.searchParams.get("state")) return message("登录失败", "登录已过期，请重新登录。", 400);
-  const { token, expiresIn } = await exchangeCode(env, code, `${url.origin}/callback`);
+  if (url.searchParams.get("setup_action") === "request") return message("等待管理员同意", "已向组织管理员申请安装。同意后，请重新扫码。");
+  // Changing repositories later from GitHub also ends here, without a state.
+  if (!id && url.searchParams.has("installation_id")) return message("已更新", "可以上报的仓库已更新。");
+  if (!id || !code) return message("授权没有完成", "授权已取消或过期，请在电脑上刷新页面后重新扫码。", 400);
+
+  const token = await exchangeCode(env, code, `${url.origin}/callback`);
   const user = await getUser(env, token);
-  if (!isAllowed(env, user.login)) return message("没有权限", `${user.login} 不在允许登录的名单里。`, 403);
-  const seconds = Math.min(expiresIn, 8 * 3600);
-  const value = await seal(env, { uid: user.id, login: user.login, token, exp: Date.now() + seconds * 1000 });
-  return redirect("/", [setCookie(req, SESSION, value, seconds), setCookie(req, STATE, "", 0)]);
-}
-
-async function home(req: Request, env: Env, session: Session): Promise<Response> {
-  const [projects, repos] = await Promise.all([
-    env.DB.prepare("SELECT p.*, COUNT(g.fingerprint) AS groups, COALESCE(SUM(g.count), 0) AS reports FROM projects p LEFT JOIN report_groups g ON g.project_id = p.id WHERE p.owner_id = ? GROUP BY p.id ORDER BY p.created_at DESC")
-      .bind(session.uid).all<Project & { groups: number; reports: number }>(),
-    listRepos(env, session.token).catch((e) => {
-      if (e instanceof GitHubError && e.status === 401) return null;
-      throw e;
-    }),
+  if (!isAllowed(env, user.login)) return message("没有权限", `${user.login} 不在允许使用的名单里。`, 403);
+  // First visit: choose repositories. GitHub comes back here with a new code and the same state.
+  if (!url.searchParams.has("installation_id") && !(await hasInstallation(env, token))) {
+    return redirect(`${env.GITHUB_WEB_URL}/apps/${env.GH_APP_SLUG}/installations/new?state=${encodeURIComponent(state!)}`);
+  }
+  const now = Date.now();
+  await env.DB.batch([
+    // An existing user keeps the same endpoint.
+    env.DB.prepare("INSERT INTO users (id, login, public_key, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET login = excluded.login").bind(user.id, user.login, newKey(), now),
+    env.DB.prepare("DELETE FROM logins WHERE expires_at < ?").bind(now),
+    env.DB.prepare("INSERT OR REPLACE INTO logins (id, user_id, expires_at) VALUES (?, ?, ?)").bind(id, user.id, now + SCAN_SECONDS * 1000),
   ]);
-  // The GitHub authorization was revoked or expired.
-  if (!repos) return redirect("/login", [setCookie(req, SESSION, "", 0)]);
-  return homePage(session.login, projects.results, repos, `${env.GITHUB_WEB_URL}/apps/${env.GH_APP_SLUG}/installations/new`);
+  const secret = getCookie(req, BROWSER);
+  if (secret && (await hashId(secret)) === id) return redirect("/");
+  return message("授权成功", "可以关闭这个页面，回到电脑上查看接口地址。");
 }
 
-const field = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
-
-async function createProject(req: Request, env: Env, session: Session): Promise<Response> {
-  const form = await req.formData();
-  // Never trust the submitted repository: it must be one this user can push to.
-  const repo = (await listRepos(env, session.token)).find((r) => r.full_name === field(form, "repo"));
-  if (!repo) return message("不能添加", "你没有这个仓库的写权限，或者还没有安装 GitHub App。", 403, session.login);
-  const id = randomId(8);
-  await env.DB.prepare("INSERT INTO projects (id, public_key, owner_id, name, repo, installation_id, title_template, labels, daily_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, `pk_${randomId(16)}`, session.uid, field(form, "name").slice(0, 60) || repo.full_name.split("/")[1], repo.full_name, repo.installationId, "[{type}] {title}", '["auto-report"]', 50, Date.now()).run();
-  return redirect(`/projects/${id}`);
-}
-
-async function showProject(env: Env, session: Session, project: Project, url: URL): Promise<Response> {
-  const groups = await env.DB.prepare("SELECT fingerprint, issue_number, title, count, last_seen FROM report_groups WHERE project_id = ? ORDER BY last_seen DESC LIMIT 50").bind(project.id).all<GroupRow>();
+async function home(env: Env, user: User, url: URL): Promise<Response> {
+  const groups = await env.DB.prepare("SELECT repo, issue_number, title, count, last_seen FROM report_groups WHERE owner_id = ? ORDER BY last_seen DESC LIMIT 50").bind(user.id).all<GroupRow>();
   const notices: Record<string, string> = {
-    saved: "已保存。", rotated: "已更换，旧地址已失效。", created: "测试成功，issue 已创建。", counted: "测试成功，已合并到之前的测试 issue。",
-    failed: "测试失败：GitHub 没有接受请求。检查 GitHub App 是否仍安装在这个仓库上。", limited: "已达到 24 小时内新建 issue 的上限。",
+    rotated: "已更换，旧地址已失效。", created: "测试成功，issue 已创建。", counted: "测试成功，已合并到之前的测试 issue。",
+    denied: "测试失败：这个仓库还没有授权，或者你没有它的写权限。", repo: "仓库格式应为：所有者/仓库名。",
+    failed: "测试失败：暂时连不上 GitHub，请稍后再试。", limited: "这个仓库 24 小时内新建的 issue 已达到上限。",
   };
-  return projectPage(session.login, project, groups.results, `${url.origin}/r/${project.public_key}`, env.GITHUB_WEB_URL, notices[url.searchParams.get("notice") ?? ""]);
+  return homePage(user.login, `${url.origin}/r/${user.public_key}`, groups.results, env.GITHUB_WEB_URL, `${env.GITHUB_WEB_URL}/apps/${env.GH_APP_SLUG}/installations/new`, notices[url.searchParams.get("notice") ?? ""]);
 }
 
-async function changeProject(req: Request, env: Env, session: Session, project: Project, url: URL, action?: string): Promise<Response> {
-  const back = (notice: string) => redirect(`/projects/${project.id}?notice=${notice}`);
-  if (action === "rotate") {
-    await env.DB.prepare("UPDATE projects SET public_key = ? WHERE id = ?").bind(`pk_${randomId(16)}`, project.id).run();
-    return back("rotated");
+async function sendTest(req: Request, env: Env, user: User, url: URL): Promise<Response> {
+  const repo = String((await req.formData()).get("repo") ?? "").trim();
+  try {
+    const { outcome } = await submit(env, user, parseReport({
+      repo, title: "github-issue 测试上报", type: "test", message: "这是从网页发送的测试，可以直接关闭。", version: "test",
+      fingerprint: "github-issue-test", environment: { source: url.host },
+    }));
+    return redirect(`/?notice=${["created", "limited", "denied"].includes(outcome) ? outcome : "counted"}`);
+  } catch (e) {
+    if (e instanceof ReportError) return redirect("/?notice=repo");
+    console.error("test report failed", user.id, repo, e instanceof Error ? e.message : e);
+    return redirect("/?notice=failed");
   }
-  if (action === "test") {
-    try {
-      const { outcome } = await submit(env, project, {
-        title: "github-issue 测试上报", type: "test", message: "这是从配置页面发送的测试，可以直接关闭。", version: "test",
-        fingerprint: "github-issue-test", stack: "", environment: { source: url.host }, context: {}, log: "",
-      });
-      return back(outcome === "limited" || outcome === "created" ? outcome : "counted");
-    } catch (e) {
-      console.error("test report failed", project.id, e instanceof Error ? e.message : e);
-      return back("failed");
-    }
-  }
-  const form = await req.formData();
-  if (action === "delete") {
-    if (field(form, "confirm") !== project.name) return message("没有删除", "输入的名称和项目名称不一致。", 400, session.login);
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM report_groups WHERE project_id = ?").bind(project.id),
-      env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
-    ]);
-    return redirect("/");
-  }
-  const name = field(form, "name").slice(0, 60);
-  const template = field(form, "title_template").slice(0, 200);
-  const limit = Number(field(form, "daily_limit"));
-  if (!name || !template || !Number.isInteger(limit) || limit < 1 || limit > 500) return message("没有保存", "名称、标题或数量上限不正确。", 400, session.login);
-  const labels = [...new Set(field(form, "labels").split(/[,，]/).map((s) => s.trim().slice(0, 50)).filter(Boolean))].slice(0, 10);
-  await env.DB.prepare("UPDATE projects SET name = ?, title_template = ?, labels = ?, daily_limit = ?, enabled = ? WHERE id = ?")
-    .bind(name, template, JSON.stringify(labels), limit, field(form, "enabled") === "0" ? 0 : 1, project.id).run();
-  return back("saved");
 }

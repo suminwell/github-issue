@@ -20,5 +20,5 @@ fs.writeFileSync("wrangler.deploy.jsonc", filled);
 const names = ["GH_APP_ID", "GH_APP_SLUG", "GH_CLIENT_ID", "GH_CLIENT_SECRET", "GH_APP_PRIVATE_KEY", "SESSION_SECRET", "ALLOWED_LOGINS"];
 const secrets = Object.fromEntries(names.filter((n) => process.env[n]).map((n) => [n, process.env[n]]));
 fs.writeFileSync(process.argv[2], JSON.stringify(secrets), { mode: 0o600 });
-const missing = names.filter((n) => !secrets[n]);
+const missing = names.filter((n) => n !== "ALLOWED_LOGINS" && !secrets[n]);
 if (missing.length) console.log(`::warning::Not set yet, the site will show a setup page: ${missing.join(", ")}`);

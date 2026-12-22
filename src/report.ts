@@ -6,6 +6,8 @@ const STATS_END = "<!-- github-issue:stats:end -->";
 const MAX_VARIANTS = 30;
 
 export interface Report {
+  repo: string;
+  labels: string[];
   title: string;
   type: string;
   message: string;
@@ -76,7 +78,13 @@ export function parseReport(value: unknown): Report {
     if (!stack.every((s) => typeof s === "string")) throw new ReportError('"stack" must be a string or an array of strings');
     stack = stack.join("\n");
   }
+  const repo = input.repo;
+  if (typeof repo !== "string" || !/^[a-z\d](?:[a-z\d-]{0,38})\/(?!\.{1,2}$)[\w.-]{1,100}$/i.test(repo)) throw new ReportError('"repo" is required, as "owner/name"');
+  const labels = input.labels ?? ["auto-report"];
+  if (!Array.isArray(labels) || !labels.every((l) => typeof l === "string")) throw new ReportError('"labels" must be an array of strings');
   return {
+    repo: repo.toLowerCase(),
+    labels: [...new Set(labels.map((l) => clip(oneLine(clean(l)), 45)).filter(Boolean))].slice(0, 10),
     title: oneLine(text(input, "title", 200, true)),
     type: oneLine(text(input, "type", 60, true)),
     message: text(input, "message", 2000, true),
@@ -110,13 +118,9 @@ export async function fingerprint(r: Report): Promise<string> {
   return [...new Uint8Array(hash).slice(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function renderTitle(template: string, r: Report): string {
-  const values: Record<string, string> = {
-    title: r.title, type: r.type, version: r.version, message: oneLine(r.message),
-  };
-  const title = template.replace(/\{(title|type|version|message)\}/g, (_, k: string) => values[k] ?? "");
+export function renderTitle(r: Report): string {
   // A zero-width space stops reports from pinging people or teams.
-  return clip(oneLine(title).replace(/@/g, "@\u200b"), 240) || "Error report";
+  return clip(`[${r.type}] ${r.title}`.replace(/@/g, "@\u200b"), 240);
 }
 
 // A fence longer than any backtick run inside, so content cannot break out of it.

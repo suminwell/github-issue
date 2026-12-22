@@ -1,5 +1,5 @@
-import type { Project } from "./env.ts";
-import type { Repo } from "./github.ts";
+import qrcode from "qrcode-generator";
+import { randomId } from "./session.ts";
 
 class Html { readonly value: string; constructor(value: string) { this.value = value; } }
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -23,14 +23,16 @@ button,.button{display:inline-block;margin-top:14px;padding:8px 15px;font:inheri
 button.plain{background:none;color:var(--accent);padding:0;margin:0;font-weight:400}button.second{background:none;color:var(--fg);border:1px solid var(--line)}button.bad{background:none;color:var(--bad);border:1px solid var(--bad)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}pre{overflow-x:auto;background:var(--code);border:1px solid var(--line);border-radius:7px;padding:12px;margin:8px 0;font:13px/1.55 ui-monospace,Menlo,monospace}
 code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px 6px;border-top:1px solid var(--line);vertical-align:top}th{border:0;color:var(--mute);font-weight:500}
-.row{display:flex;gap:10px;flex-wrap:wrap}.row form{margin:0}.scroll{overflow-x:auto}.notice{border-color:var(--accent)}`;
+.row{display:flex;gap:10px;flex-wrap:wrap}.row form{margin:0}.scroll{overflow-x:auto}.notice{border-color:var(--accent)}
+.scan{text-align:center}.qr{display:block;width:240px;max-width:100%;margin:18px auto;padding:14px;background:#fff;border-radius:10px}.number{font:650 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:3px}`;
 
-export function page(title: string, body: Html, options: { login?: string; status?: number; headers?: HeadersInit } = {}): Response {
-  const doc = html`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · github-issue</title><style>${new Html(CSS)}</style></head><body><main><header><a href="/">github-issue</a>${options.login ? html`<form method="post" action="/logout"><span class="mute">${options.login}</span> <button class="plain">退出</button></form>` : ""}</header>${body}</main></body></html>`;
+export function page(title: string, body: Html, options: { login?: string; status?: number; headers?: HeadersInit; script?: string } = {}): Response {
+  const nonce = randomId(16);
+  const doc = html`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · github-issue</title><style>${new Html(CSS)}</style></head><body><main><header><a href="/">github-issue</a>${options.login ? html`<form method="post" action="/logout"><span class="mute">${options.login}</span> <button class="plain">退出</button></form>` : ""}</header>${body}</main>${options.script ? html`<script nonce="${nonce}">${new Html(options.script)}</script>` : ""}</body></html>`;
   const headers = new Headers(options.headers);
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
-  headers.set("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; ${options.script ? `script-src 'nonce-${nonce}'; connect-src 'self'; ` : ""}form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
   headers.set("referrer-policy", "same-origin");
   headers.set("x-content-type-options", "nosniff");
   return new Response(doc.value, { status: options.status ?? 200, headers });
@@ -39,40 +41,43 @@ export function page(title: string, body: Html, options: { login?: string; statu
 export const message = (title: string, text: string, status = 200, login?: string) =>
   page(title, html`<section><h1>${title}</h1><p>${text}</p><a href="/">返回首页</a></section>`, { status, login });
 
-export const loginPage = () => page("登录", html`<section><h1>把错误上报变成 GitHub issue</h1>
-<p>登录后选择一个仓库，得到专用的上报地址。相同的问题会合并到同一个 issue。</p><a class="button" href="/login">用 GitHub 登录</a></section>`);
-
 export const setupPage = (missing: string[]) => page("还没配置好", html`<section><h1>还没配置好</h1><p>缺少这些配置，设置方法见仓库的 README：</p>
 <ul>${missing.map((m) => html`<li><code>${m}</code></li>`)}</ul></section>`, { status: 503 });
 
-export function homePage(login: string, projects: (Project & { groups: number; reports: number })[], repos: Repo[], installUrl: string): Response {
-  return page("项目", html`<h1>项目</h1>
-<section>${projects.length ? html`<div class="scroll"><table><tr><th>名称</th><th>仓库</th><th>问题</th><th>上报</th><th>状态</th></tr>${projects.map((p) => html`<tr><td><a href="/projects/${p.id}">${p.name}</a></td><td>${p.repo}</td><td>${p.groups}</td><td>${p.reports}</td><td>${p.enabled ? "接收中" : "已停用"}</td></tr>`)}</table></div>` : html`<p class="mute">还没有项目，先在下面添加一个。</p>`}</section>
-<section><h2>添加项目</h2>${repos.length ? html`<form method="post" action="/projects">
-<label for="repo">仓库</label><select id="repo" name="repo" required>${repos.map((r) => html`<option value="${r.full_name}">${r.full_name}${r.private ? "" : "（公开）"}</option>`)}</select>
-<label for="name">名称</label><input id="name" name="name" maxlength="60" placeholder="默认用仓库名">
-<p class="mute">公开仓库的 issue 所有人都能看到。邮箱、手机号和密钥会自动打码，但不能保证没有遗漏。</p><button>生成上报地址</button></form>` : html`<p>没有可选的仓库。先把 GitHub App 安装到仓库上，再回到这里刷新。</p>`}
-<p><a href="${installUrl}">安装到更多仓库</a></p></section>`, { login });
+export function qrSvg(text: string): string {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  let path = "";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) path += `M${x} ${y}h1v1h-1z`;
+  return `<svg class="qr" viewBox="-2 -2 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="授权二维码"><path fill="#000" d="${path}"/></svg>`;
 }
 
-export interface GroupRow { fingerprint: string; issue_number: number | null; title: string; count: number; last_seen: number }
+export function scanPage(link: string, number: number, seconds: number, cookie: string): Response {
+  const script = `const end=Date.now()+${seconds * 1000};(async function poll(){
+if(Date.now()>end){document.getElementById("state").textContent="二维码已过期，请刷新页面。";document.querySelector(".qr").style.opacity=.15;return}
+try{const r=await fetch("/poll",{method:"POST"});if((await r.json()).ok){location.replace("/");return}}catch{}
+setTimeout(poll,document.hidden?6000:2000)})();`;
+  return page("扫码授权", html`<section class="scan"><h1>扫码获取你的上报接口</h1><p>用手机相机扫码，在 GitHub 上授权。</p>${new Html(qrSvg(link))}
+<p class="mute">手机上显示的数字应该是</p><p class="number">${number}</p><p id="state" class="mute" role="status">等待扫码…</p><p><a href="${link}/go">不用手机，直接在这台设备上授权</a></p></section>`, { headers: { "set-cookie": cookie }, script });
+}
 
-export function projectPage(login: string, p: Project, groups: GroupRow[], endpoint: string, webUrl: string, notice?: string): Response {
+export const confirmPage = (id: string, number: number) => page("确认授权", html`<section class="scan"><h1>确认是你自己的电脑</h1><p>电脑屏幕上的数字应该是</p><p class="number">${number}</p>
+<p>如果二维码是别人发给你的，或者数字不一样，请关闭这个页面。</p><a class="button" href="/s/${id}/go">数字一致，去 GitHub 授权</a></section>`);
+
+export interface GroupRow { repo: string; issue_number: number | null; title: string; count: number; last_seen: number }
+
+export function homePage(login: string, endpoint: string, groups: GroupRow[], webUrl: string, installUrl: string, notice?: string): Response {
   const sample = JSON.stringify({
-    title: "打开首页崩溃", type: "java_crash", message: "java.lang.IllegalStateException: not ready", version: "1.0.0",
-    stack: ["at com.example.Home.onCreate(Home.java:42)"], environment: { brand: "Redmi", model: "Note 13", os: "Android 15", abi: "arm64-v8a" },
-    context: { screen: "home" }, log: "最近的日志",
+    repo: `${login}/仓库名`, title: "打开首页崩溃", type: "java_crash", message: "java.lang.IllegalStateException: not ready", version: "1.0.0",
+    stack: ["at com.example.Home.onCreate(Home.java:42)"], environment: { model: "Note 13", os: "Android 15" }, context: { screen: "home" }, log: "最近的日志",
   }, null, 2);
-  return page(p.name, html`<h1>${p.name}</h1>${notice ? html`<section class="notice">${notice}</section>` : ""}
-<section><h2>上报地址</h2><pre>POST ${endpoint}</pre><p class="mute">仓库：<a href="${webUrl}/${p.repo}/issues">${p.repo}</a>。这个地址会随客户端公开，只能提交上报，不能读取数据。被滥用时可以更换。</p>
-<div class="row"><form method="post" action="/projects/${p.id}/test"><button>发送测试上报</button></form><form method="post" action="/projects/${p.id}/rotate"><button class="second">更换地址（旧地址立即失效）</button></form></div></section>
-<section><h2>模板格式</h2><pre>${sample}</pre><p class="mute"><code>title</code>、<code>type</code>、<code>message</code>、<code>version</code> 必填，其余可选。另可传 <code>fingerprint</code> 自己决定哪些上报算同一个问题，以及 <code>occurred_at</code>。整个请求最大 64 KB。</p></section>
-<section><h2>最近的问题</h2>${groups.length ? html`<div class="scroll"><table><tr><th>标题</th><th>次数</th><th>最近一次</th><th>issue</th></tr>${groups.map((g) => html`<tr><td>${g.title}</td><td>${g.count}</td><td>${new Date(g.last_seen).toISOString().slice(0, 16).replace("T", " ")} UTC</td><td>${g.issue_number ? html`<a href="${webUrl}/${p.repo}/issues/${g.issue_number}">#${g.issue_number}</a>` : "创建中"}</td></tr>`)}</table></div>` : html`<p class="mute">还没有收到上报。</p>`}</section>
-<section><h2>设置</h2><form method="post" action="/projects/${p.id}">
-<label for="name">名称</label><input id="name" name="name" maxlength="60" required value="${p.name}">
-<label for="title_template">issue 标题</label><input id="title_template" name="title_template" maxlength="200" required value="${p.title_template}"><p class="mute">可用：{title} {type} {version} {message}</p>
-<label for="labels">标签（逗号分隔）</label><input id="labels" name="labels" maxlength="300" value="${(JSON.parse(p.labels) as string[]).join(", ")}">
-<label for="daily_limit">24 小时内最多新建几个 issue</label><input id="daily_limit" name="daily_limit" type="number" min="1" max="500" required value="${p.daily_limit}">
-<label for="enabled">状态</label><select id="enabled" name="enabled"><option value="1" ${p.enabled ? html`selected` : ""}>接收上报</option><option value="0" ${p.enabled ? "" : html`selected`}>停用</option></select><button>保存</button></form></section>
-<section><h2>删除项目</h2><p class="mute">上报地址失效，统计记录会删除。GitHub 上已有的 issue 不受影响。</p><form method="post" action="/projects/${p.id}/delete"><label for="confirm">输入项目名称确认</label><input id="confirm" name="confirm" required autocomplete="off"><button class="bad">删除</button></form></section>`, { login });
+  return page("我的接口", html`${notice ? html`<section class="notice" role="status">${notice}</section>` : ""}
+<section><h1>你的上报接口</h1><pre>POST ${endpoint}</pre><p class="mute">所有仓库都用这一个地址，issue 建到哪个仓库由参数 <code>repo</code> 决定。地址会随客户端公开：拿到它的人可以往你授权的仓库提交 issue，但不能读取数据。</p>
+<div class="row"><a class="button" href="${installUrl}">选择可以上报的仓库</a><form method="post" action="/rotate"><button class="second">更换地址（旧地址立即失效）</button></form></div></section>
+<section><h2>请求格式</h2><pre>${sample}</pre><p class="mute"><code>repo</code>、<code>title</code>、<code>type</code>、<code>message</code>、<code>version</code> 必填，其余可选。另可传 <code>labels</code>（标签数组）、<code>fingerprint</code>（自己决定哪些算同一个问题）和 <code>occurred_at</code>。整个请求最大 64 KB。</p></section>
+<section><h2>发送测试</h2><form method="post" action="/test"><label for="repo">仓库</label><input id="repo" name="repo" required placeholder="${login}/仓库名" autocapitalize="off" spellcheck="false"><button>创建测试 issue</button></form></section>
+<section><h2>最近的问题</h2>${groups.length ? html`<div class="scroll"><table><tr><th>标题</th><th>仓库</th><th>次数</th><th>最近一次</th><th>issue</th></tr>${groups.map((g) => html`<tr><td>${g.title}</td><td>${g.repo}</td><td>${g.count}</td><td>${new Date(g.last_seen).toISOString().slice(0, 16).replace("T", " ")} UTC</td><td>${g.issue_number ? html`<a href="${webUrl}/${g.repo}/issues/${g.issue_number}">#${g.issue_number}</a>` : "创建中"}</td></tr>`)}</table></div>` : html`<p class="mute">还没有收到上报。</p>`}
+<p class="mute">公开仓库的 issue 所有人都能看到。邮箱、手机号和密钥会自动打码，但不能保证没有遗漏。</p></section>`, { login });
 }

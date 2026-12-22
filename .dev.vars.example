@@ -7,5 +7,5 @@ GH_CLIENT_SECRET=
 GH_APP_PRIVATE_KEY=
 # openssl rand -hex 32
 SESSION_SECRET=
-# GitHub logins allowed to sign in, comma separated. Empty means nobody.
+# Optional: only these GitHub logins can use the site, comma separated. Empty means everyone.
 ALLOWED_LOGINS=

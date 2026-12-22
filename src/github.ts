@@ -101,34 +101,44 @@ export function issues(env: Env, installationId: number, repo: string) {
   };
 }
 
-export async function exchangeCode(env: Env, code: string, redirectUri: string): Promise<{ token: string; expiresIn: number }> {
+export async function exchangeCode(env: Env, code: string, redirectUri: string): Promise<string> {
   const res = await fetch(`${env.GITHUB_WEB_URL}/login/oauth/access_token`, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json", "user-agent": "github-issue" },
     body: JSON.stringify({ client_id: env.GH_CLIENT_ID, client_secret: env.GH_CLIENT_SECRET, code, redirect_uri: redirectUri }),
     signal: AbortSignal.timeout(15_000),
   });
-  const data = await res.json<{ access_token?: string; expires_in?: number; error?: string }>();
+  const data = await res.json<{ access_token?: string; error?: string }>();
   if (!data.access_token) throw new GitHubError(res.status, `OAuth failed: ${data.error ?? res.status}`);
-  return { token: data.access_token, expiresIn: data.expires_in ?? 8 * 3600 };
+  return data.access_token;
 }
 
 export const getUser = (env: Env, token: string) => api<{ id: number; login: string }>(env, token, "GET", "/user");
 
-export interface Repo { full_name: string; private: boolean; installationId: number }
+export const hasInstallation = async (env: Env, token: string) =>
+  (await api<{ total_count: number }>(env, token, "GET", "/user/installations?per_page=1")).total_count > 0;
 
-// Repositories where the app is installed and this user can push.
-export async function listRepos(env: Env, token: string): Promise<Repo[]> {
-  const { installations } = await api<{ installations: { id: number }[] }>(env, token, "GET", "/user/installations?per_page=100");
-  const lists = await Promise.all(installations.map(async ({ id }) => {
-    const found: Repo[] = [];
-    for (let page = 1; page <= 5; page++) {
-      const { repositories } = await api<{ repositories: { full_name: string; private: boolean; archived?: boolean; permissions?: { push?: boolean } }[] }>(
-        env, token, "GET", `/user/installations/${id}/repositories?per_page=100&page=${page}`);
-      for (const r of repositories) if (r.permissions?.push && !r.archived) found.push({ full_name: r.full_name, private: r.private, installationId: id });
-      if (repositories.length < 100) break;
-    }
-    return found;
-  }));
-  return lists.flat().sort((a, b) => a.full_name.localeCompare(b.full_name));
+const access = new Map<string, { installationId: number | null; until: number }>();
+
+// The app's installation on this repository, or null when it is missing or the user cannot write there.
+// Without the user check, anyone could open issues in every repository the app is installed on.
+export async function repoAccess(env: Env, user: { id: number; login: string }, repo: string): Promise<number | null> {
+  const key = `${user.id}:${repo}`;
+  const cached = access.get(key);
+  if (cached && cached.until > Date.now()) return cached.installationId;
+  const missing = (e: unknown) => {
+    if (e instanceof GitHubError && e.status === 404) return null;
+    throw e;
+  };
+  let installationId: number | null = null;
+  const installation = await api<{ id: number; suspended_at?: string | null }>(env, await appJwt(env), "GET", `/repos/${repo}/installation`).catch(missing);
+  if (installation && !installation.suspended_at) {
+    const found = await api<{ permission: string; user: { id: number } | null }>(
+      env, await repoToken(env, installation.id, repo), "GET", `/repos/${repo}/collaborators/${user.login}/permission`).catch(missing);
+    // Compare ids: a login can be given up and taken by someone else.
+    if (found?.user?.id === user.id && ["admin", "write"].includes(found.permission)) installationId = installation.id;
+  }
+  if (access.size > 5000) access.clear();
+  access.set(key, { installationId, until: Date.now() + (installationId === null ? 30_000 : 600_000) });
+  return installationId;
 }

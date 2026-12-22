@@ -18,7 +18,11 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
     "@types/node": "^26.6.12",
+    "jsqr": "^1.4.0",
     "typescript": "^7.1.2",
     "wrangler": "^4.176.0"
+  },
+  "dependencies": {
+    "qrcode-generator": "^2.0.4"
   }
 }

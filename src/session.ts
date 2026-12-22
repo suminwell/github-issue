@@ -1,10 +1,15 @@
 import type { Env } from "./env.ts";
 
-export interface Session { uid: number; login: string; token: string; exp: number }
-
 const encoder = new TextEncoder();
 const toB64 = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const fromB64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+export const randomId = (bytes: number) => toHex(crypto.getRandomValues(new Uint8Array(bytes)));
+
+export async function hashId(secret: string): Promise<string> {
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(secret))).slice(0, 16));
+}
 
 async function key(env: Env): Promise<CryptoKey> {
   if (env.SESSION_SECRET.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
@@ -12,27 +17,29 @@ async function key(env: Env): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-// The cookie is encrypted: it carries the user's GitHub token, which is never stored in the database.
-export async function seal(env: Env, value: Session): Promise<string> {
+// Encrypted and authenticated. `kind` stops a value made for one purpose from being used for another.
+export async function seal(env: Env, kind: "session" | "state", data: string | number, seconds: number): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await key(env), encoder.encode(JSON.stringify(value)));
-  return `${toB64(iv)}.${toB64(new Uint8Array(data))}`;
+  const plain = encoder.encode(JSON.stringify({ data, exp: Date.now() + seconds * 1000 }));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(kind) }, await key(env), plain);
+  return `${toB64(iv)}.${toB64(new Uint8Array(sealed))}`;
 }
 
-export const isAllowed = (env: Env, login: string) =>
-  env.ALLOWED_LOGINS.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(login.toLowerCase());
-
-export async function open(env: Env, value: string | undefined): Promise<Session | null> {
-  const [iv, data] = (value ?? "").split(".");
-  if (!iv || !data) return null;
+export async function unseal<T extends string | number>(env: Env, kind: "session" | "state", value: string | null | undefined): Promise<T | null> {
+  const [iv, sealed] = (value ?? "").split(".");
+  if (!iv || !sealed) return null;
   try {
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(iv) }, await key(env), fromB64(data));
-    const session = JSON.parse(new TextDecoder().decode(plain)) as Session;
-    // Checked on every request, so removing a login takes effect at once.
-    return session.exp > Date.now() && isAllowed(env, session.login) ? session : null;
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(iv), additionalData: encoder.encode(kind) }, await key(env), fromB64(sealed));
+    const { data, exp } = JSON.parse(new TextDecoder().decode(plain)) as { data: T; exp: number };
+    return exp > Date.now() ? data : null;
   } catch {
     return null;
   }
+}
+
+export function isAllowed(env: Env, login: string): boolean {
+  const list = (env.ALLOWED_LOGINS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.length === 0 || list.includes(login.toLowerCase());
 }
 
 export function getCookie(req: Request, name: string): string | undefined {

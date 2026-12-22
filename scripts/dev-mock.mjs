@@ -9,7 +9,7 @@ import { startMockGitHub } from "./mock-github.mjs";
 const wrangler = path.join(import.meta.dirname, "../node_modules/wrangler/bin/wrangler.js");
 const root = path.join(import.meta.dirname, "..");
 
-export async function startDev({ port = 8787, githubPort = 8788, quiet = false, allowed = "dev", keyType = "pkcs1" } = {}) {
+export async function startDev({ port = 8787, githubPort = 8788, quiet = false, allowed = "", keyType = "pkcs1" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "github-issue-"));
   const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
   const github = await startMockGitHub({ port: githubPort, publicKey });
@@ -42,16 +42,28 @@ export async function startDev({ port = 8787, githubPort = 8788, quiet = false, 
   throw new Error(`wrangler dev did not start\n${output}`);
 }
 
-// Follows the sign-in redirects like a browser and returns the callback response.
-export async function login(origin) {
-  const start = await fetch(`${origin}/login`, { redirect: "manual" });
-  const state = start.headers.getSetCookie()[0].split(";")[0];
-  const authorize = await fetch(start.headers.get("location"), { redirect: "manual" });
-  return fetch(authorize.headers.get("location"), { redirect: "manual", headers: { cookie: state } });
+const cookieOf = (res, name) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`))?.split(";")[0];
+
+// What a phone does after scanning. No cookies are shared with the computer.
+export async function approve(origin, link) {
+  let res = await fetch(`${link}/go`, { redirect: "manual" });
+  for (let i = 0; i < 6 && res.headers.get("location"); i++) res = await fetch(new URL(res.headers.get("location"), origin), { redirect: "manual" });
+  return res;
+}
+
+export async function openSite(origin) {
+  const res = await fetch(origin);
+  const html = await res.text();
+  return { html, browser: cookieOf(res, "gi_browser"), link: html.match(/href="(http[^"]+\/s\/[a-f0-9]{32})\/go"/)?.[1] };
+}
+
+export async function poll(origin, browser) {
+  const res = await fetch(`${origin}/poll`, { method: "POST", headers: { origin, cookie: browser } });
+  return { ok: (await res.json()).ok, session: cookieOf(res, "gi_session") };
 }
 
 if (process.argv[1] === import.meta.filename) {
   const dev = await startDev();
-  console.log(`\nOpen ${dev.origin} and sign in (mock GitHub, nothing leaves this machine).`);
+  console.log(`\nOpen ${dev.origin} and choose to authorize on this device (mock GitHub, nothing leaves this machine). Repositories: dev/app, dev/site.`);
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => dev.close().then(() => process.exit(0)));
 }

@@ -9,26 +9,18 @@ export interface Env {
   GH_CLIENT_SECRET: string;
   GH_APP_PRIVATE_KEY: string;
   SESSION_SECRET: string;
-  ALLOWED_LOGINS: string;
+  ALLOWED_LOGINS?: string; // empty: everyone
 }
 
 const REQUIRED = [
   "GH_APP_ID", "GH_APP_SLUG", "GH_CLIENT_ID", "GH_CLIENT_SECRET",
-  "GH_APP_PRIVATE_KEY", "SESSION_SECRET", "ALLOWED_LOGINS",
+  "GH_APP_PRIVATE_KEY", "SESSION_SECRET",
 ] as const;
 
 export const missingConfig = (env: Env): string[] => REQUIRED.filter((k) => !env[k]);
 
-export interface Project {
-  id: string;
+export interface User {
+  id: number;
+  login: string;
   public_key: string;
-  owner_id: number;
-  name: string;
-  repo: string;
-  installation_id: number;
-  title_template: string;
-  labels: string;
-  daily_limit: number;
-  enabled: number;
-  created_at: number;
 }
