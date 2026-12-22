@@ -6,7 +6,7 @@
 2. 电脑上显示你的接口地址。**同一个用户的地址始终相同。**
 3. 在自己的程序里向它 `POST` 一段 JSON。参数 `repo` 决定 issue 建到哪个仓库，相同的问题会合并，不会刷屏。
 
-运行在 Cloudflare Workers + D1 上，不需要自己的服务器。
+运行在 Cloudflare Workers + D1 上，不需要自己的服务器。`workers.dev` 在中国大陆经常被拦截，所以上报地址用 `pages.dev`，由 `pages/` 里的转发站点交给 Worker；网站仍在 `workers.dev`。
 
 ## 上报格式
 
@@ -80,7 +80,7 @@ npm run test:e2e
 
 推送到 `main` 会先测试，再部署到 Cloudflare。没有配置 Cloudflare 密钥时跳过部署。
 
-**1. Cloudflare**：创建 API 令牌，权限选“Workers 脚本：编辑”和“D1：编辑”。在本仓库 Settings → Secrets and variables → Actions 添加：
+**1. Cloudflare**：创建 API 令牌，权限选“Workers 脚本：编辑”“D1：编辑”和“Cloudflare Pages：编辑”。在本仓库 Settings → Secrets and variables → Actions 添加：
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`

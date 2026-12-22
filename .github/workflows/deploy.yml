@@ -56,3 +56,5 @@ jobs:
         run: npx wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc
       - if: steps.check.outputs.ready
         run: npx wrangler deploy --config wrangler.deploy.jsonc --secrets-file "$RUNNER_TEMP/secrets.json"
+      - if: steps.check.outputs.ready
+        run: npx wrangler pages deploy --cwd pages --project-name github-issue --branch main

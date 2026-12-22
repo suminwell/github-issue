@@ -3,6 +3,7 @@ export interface Env {
   REPORT_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
   GITHUB_API_URL: string;
   GITHUB_WEB_URL: string;
+  REPORT_ORIGIN?: string; // address shown for reports, if it is not the website's own
   GH_APP_ID: string;
   GH_APP_SLUG: string;
   GH_CLIENT_ID: string;

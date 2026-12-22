@@ -126,7 +126,7 @@ async function home(env: Env, user: User, url: URL): Promise<Response> {
     denied: "测试失败：这个仓库还没有授权，或者你没有它的写权限。", repo: "仓库格式应为：所有者/仓库名。",
     failed: "测试失败：暂时连不上 GitHub，请稍后再试。", limited: "这个仓库 24 小时内新建的 issue 已达到上限。",
   };
-  return homePage(user.login, `${url.origin}/r/${user.public_key}`, groups.results, env.GITHUB_WEB_URL, `${env.GITHUB_WEB_URL}/apps/${env.GH_APP_SLUG}/installations/new`, notices[url.searchParams.get("notice") ?? ""]);
+  return homePage(user.login, `${env.REPORT_ORIGIN || url.origin}/r/${user.public_key}`, groups.results, env.GITHUB_WEB_URL, `${env.GITHUB_WEB_URL}/apps/${env.GH_APP_SLUG}/installations/new`, notices[url.searchParams.get("notice") ?? ""]);
 }
 
 async function sendTest(req: Request, env: Env, user: User, url: URL): Promise<Response> {

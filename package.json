@@ -12,7 +12,7 @@
     "dev:mock": "node scripts/dev-mock.mjs",
     "db:local": "wrangler d1 migrations apply DB --local",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts test/*.test.mjs",
     "test:e2e": "node --test --test-concurrency=1 test/e2e*.mjs"
   },
   "devDependencies": {
